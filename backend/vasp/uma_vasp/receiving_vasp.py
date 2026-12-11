@@ -7,7 +7,6 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 import logging
-import requests
 from flask import Flask, Response, current_app, request as flask_request
 from flask_login import current_user, login_required
 from lightspark import (
@@ -35,6 +34,7 @@ from vasp.uma_vasp.interfaces.currency_service import (
 )
 from vasp.uma_vasp.currencies import CURRENCIES
 from vasp.uma_vasp.lightspark_helpers import get_node
+from vasp.uma_vasp.outbound import fetch_public_key, send, vasp_url
 from vasp.uma_vasp.uma_exception import abort_with_error
 from vasp.uma_vasp.user import User
 from vasp.models.PayReqResponse import PayReqResponse as PayReqResponseModel
@@ -57,7 +57,6 @@ from uma import (
     create_pay_req_response,
     create_uma_invoice,
     create_uma_lnurlp_response,
-    fetch_public_key_for_vasp,
     none_throws,
     parse_lnurlp_request,
     parse_pay_request,
@@ -115,16 +114,9 @@ class ReceivingVasp:
                 f"Cannot accept transactions from vasp {lnurlp_request.vasp_domain}",
             )
 
-        sender_vasp_pubkey_response: PubkeyResponse
-        try:
-            sender_vasp_pubkey_response = fetch_public_key_for_vasp(
-                none_throws(lnurlp_request.vasp_domain), self.vasp_pubkey_cache
-            )
-        except Exception as e:
-            abort_with_error(
-                ErrorCode.COUNTERPARTY_PUBKEY_FETCH_ERROR,
-                f"Cannot fetch public key for vasp {lnurlp_request.vasp_domain}: {e}",
-            )
+        sender_vasp_pubkey_response: PubkeyResponse = fetch_public_key(
+            none_throws(lnurlp_request.vasp_domain), self.vasp_pubkey_cache
+        )
 
         # Skip signature verification in testing mode to avoid needing to run 2 VASPs.
         is_testing = current_app.config.get("TESTING", False)
@@ -245,10 +237,7 @@ class ReceivingVasp:
         # Skip signature verification in testing mode to avoid needing to run 2 VASPs.
         is_testing = current_app.config.get("TESTING", False)
         if not is_testing:
-            sender_vasp_pubkeys = fetch_public_key_for_vasp(
-                vasp_domain=vasp_domain,
-                cache=self.vasp_pubkey_cache,
-            )
+            sender_vasp_pubkeys = fetch_public_key(vasp_domain, self.vasp_pubkey_cache)
             verify_pay_request_signature(
                 request=request,
                 other_vasp_pubkeys=sender_vasp_pubkeys,
@@ -567,23 +556,18 @@ class ReceivingVasp:
 
         invoice_str = invoice.to_bech32_string()
         # This should be included in the config file for sending vasp to query
-        # Hardcoded for now, need to add validation and sanitization to parse the sender_uma
-        sender_domain = sender_uma.split("@")[1]
-        url = self.config.get_complete_url(
-            sender_domain, "/api/uma/request_pay_invoice"
+        sender_domain = get_domain_from_uma_address(sender_uma)
+        url = vasp_url(
+            sender_domain, "/api/uma/request_pay_invoice", ErrorCode.INVALID_INPUT
         )
         print(f"Sending pay request to {url}")
         vars = {"invoice": invoice_str}
-        res = requests.post(
-            url,
-            json=vars,
-            timeout=20,
-        )
+        res = send("POST", url, ErrorCode.PAYREQ_REQUEST_FAILED, json=vars)
 
         if not res.ok:
             abort_with_error(
                 ErrorCode.PAYREQ_REQUEST_FAILED,
-                f"Error sending pay request: {res.status_code} {res.text}",
+                f"Error sending pay request: status {res.status_code}",
             )
 
         return Response(status=200)

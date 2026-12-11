@@ -42,6 +42,8 @@ Add localhost domains:
 
 > **IMPORTANT**: `local` is necessary because the Python UMA SDK checks for that string when determining whether to make certain requests with HTTP vs HTTPS.
 
+By default the backend only talks to counterparty VASPs over HTTPS, on the default port, at public IP addresses. To reach VASPs on localhost over HTTP during local development, set `ALLOW_LOCAL_COUNTERPARTIES=true` (`run_backend.sh` does this). Never set it in a deployment.
+
 ### 3. Configure environment variables
 
 Create a `.env` file with the following environment variables:
@@ -105,7 +107,7 @@ sh run_backend.sh
 Alternatively, you can run the server manually:
 
 ```bash
-FLASK_CONFIG="config/local-dev.py" FLASK_APP=vasp pipenv run flask run --host=0.0.0.0 --port=5000
+ALLOW_LOCAL_COUNTERPARTIES=true FLASK_CONFIG="config/local-dev.py" FLASK_APP=vasp pipenv run flask run --host=0.0.0.0 --port=5000
 ```
 
 ## Development
@@ -116,6 +118,12 @@ We use `black` to format Python files:
 
 ```bash
 pipenv run black .
+```
+
+### Tests
+
+```bash
+pipenv run pytest
 ```
 
 ### API Documentation
