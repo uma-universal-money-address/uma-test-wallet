@@ -171,6 +171,13 @@ def send(
     return response
 
 
+class PushSession:
+    """Lets pywebpush deliver to caller-supplied push endpoints through the guard."""
+
+    def post(self, url: str, **kwargs: Any) -> requests.Response:
+        return send("POST", url, ErrorCode.INTERNAL_ERROR, **kwargs)
+
+
 def fetch_public_key(vasp_domain: str, cache: IPublicKeyCache) -> PubkeyResponse:
     error_code = ErrorCode.COUNTERPARTY_PUBKEY_FETCH_ERROR
     url = vasp_url(vasp_domain, "/.well-known/lnurlpubkey", error_code)
