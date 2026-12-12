@@ -29,6 +29,7 @@ flask-caching = "*"
 flask-login = "*"
 webauthn = "*"
 pywebpush = "*"
+click = "<8.2"
 
 [dev-packages]
 black = "*"

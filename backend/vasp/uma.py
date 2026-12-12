@@ -14,7 +14,6 @@ from uma import (
     INonceCache,
     IPublicKeyCache,
     PostTransactionCallback,
-    fetch_public_key_for_vasp,
     verify_post_transaction_callback_signature,
 )
 
@@ -26,6 +25,7 @@ from vasp.models.User import User as UserModel
 from vasp.models.Wallet import Color, WalletUserType
 from vasp.models.Wallet import Wallet as WalletModel
 from vasp.uma_vasp.currencies import CURRENCIES
+from vasp.uma_vasp.outbound import fetch_public_key
 from vasp.uma_vasp.uma_exception import abort_with_error
 from vasp.uma_vasp.user import User
 from vasp.user import DEFAULT_PREFERENCES
@@ -243,10 +243,7 @@ def construct_blueprint(
         print(tx_callback.to_json())
 
         if tx_callback.vasp_domain:
-            other_vasp_pubkeys = fetch_public_key_for_vasp(
-                vasp_domain=tx_callback.vasp_domain,
-                cache=pubkey_cache,
-            )
+            other_vasp_pubkeys = fetch_public_key(tx_callback.vasp_domain, pubkey_cache)
             verify_post_transaction_callback_signature(
                 tx_callback, other_vasp_pubkeys, nonce_cache
             )

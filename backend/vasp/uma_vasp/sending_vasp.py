@@ -10,7 +10,7 @@ from lightspark import CurrencyUnit
 from lightspark import LightsparkSyncClient as LightsparkClient
 from lightspark import OutgoingPayment, PaymentDirection, TransactionStatus
 from lightspark.utils.currency_amount import amount_as_msats
-from vasp.utils import get_vasp_domain, is_valid_uma, get_username_from_uma, is_dev
+from vasp.utils import get_vasp_domain, is_valid_uma, get_username_from_uma
 from vasp.uma_vasp.address_helpers import get_domain_from_uma_address
 from vasp.uma_vasp.config import Config
 from vasp.uma_vasp.interfaces.compliance_service import IComplianceService
@@ -25,6 +25,12 @@ from vasp.uma_vasp.interfaces.currency_service import (
 from vasp.uma_vasp.currencies import CURRENCIES
 from vasp.uma_vasp.interfaces.user_service import IUserService
 from vasp.uma_vasp.lightspark_helpers import get_node
+from vasp.uma_vasp.outbound import (
+    checked_vasp_domain,
+    fetch_public_key,
+    send,
+    with_counterparty_scheme,
+)
 from vasp.uma_vasp.sending_vasp_payreq_response import SendingVaspPayReqResponse
 from vasp.uma_vasp.uma_exception import abort_with_error
 from vasp.uma_vasp.user import User
@@ -38,13 +44,13 @@ from uma import (
     LnurlpResponse,
     ParsedVersion,
     PayReqResponse,
+    UmaException,
     UtxoWithAmount,
     create_compliance_payer_data,
     create_counterparty_data_options,
     create_pay_request,
     create_post_transaction_callback,
     create_uma_lnurlp_request_url,
-    fetch_public_key_for_vasp,
     none_throws,
     parse_lnurlp_response,
     parse_pay_req_response,
@@ -88,8 +94,11 @@ class SendingVasp:
         self.uma_request_storage = uma_request_storage
 
     def handle_uma_lookup(self, sender_uma: str, receiver_uma: str) -> Dict[str, Any]:
+        receiver_domain = checked_vasp_domain(
+            get_domain_from_uma_address(receiver_uma), ErrorCode.INVALID_INPUT
+        )
         if not self.compliance_service.should_accept_transaction_to_vasp(
-            receiving_vasp_domain=get_domain_from_uma_address(receiver_uma),
+            receiving_vasp_domain=receiver_domain,
             sending_uma_address=sender_uma,
             receiving_uma_address=receiver_uma,
         ):
@@ -105,10 +114,9 @@ class SendingVasp:
             is_subject_to_travel_rule=True,
         )
 
-        if is_dev:
-            url = url.replace("https://", "http://")
-
-        response = requests.get(url, timeout=20)
+        response = send(
+            "GET", with_counterparty_scheme(url), ErrorCode.LNURLP_REQUEST_FAILED
+        )
 
         if response.status_code == 412:
             response = self._retry_lnurlp_with_version_negotiation(
@@ -118,16 +126,16 @@ class SendingVasp:
         if not response.ok:
             abort_with_error(
                 ErrorCode.LNURLP_REQUEST_FAILED,
-                f"Error fetching LNURLP: {response.status_code} {response.text}",
+                f"Error fetching LNURLP: status {response.status_code}",
             )
 
         lnurlp_response: LnurlpResponse
         try:
             lnurlp_response = parse_lnurlp_response(response.text)
-        except Exception as e:
+        except Exception:
             abort_with_error(
                 ErrorCode.PARSE_LNURLP_RESPONSE_ERROR,
-                f"Error parsing LNURLP response: {e}",
+                "Error parsing LNURLP response.",
             )
 
         if not lnurlp_response.is_uma_response():
@@ -136,10 +144,7 @@ class SendingVasp:
                 lnurlp_response, sender_uma, receiver_uma
             )
 
-        receiver_vasp_pubkey = fetch_public_key_for_vasp(
-            vasp_domain=get_domain_from_uma_address(receiver_uma),
-            cache=self.vasp_pubkey_cache,
-        )
+        receiver_vasp_pubkey = fetch_public_key(receiver_domain, self.vasp_pubkey_cache)
 
         # Skip signature verification in testing mode to avoid needing to run 2 VASPs.
         is_testing = current_app.config.get("TESTING", False)
@@ -201,9 +206,17 @@ class SendingVasp:
     def _retry_lnurlp_with_version_negotiation(
         self, receiver_uma: str, response: requests.Response
     ) -> requests.Response:
-        response_body = response.json()
-        supported_major_versions = response_body["supportedMajorVersions"]
-        if not supported_major_versions or len(supported_major_versions) == 0:
+        supported_major_versions: List[int]
+        try:
+            supported_major_versions = [
+                int(v) for v in response.json()["supportedMajorVersions"]
+            ]
+        except Exception:
+            abort_with_error(
+                ErrorCode.NO_COMPATIBLE_UMA_VERSION,
+                "Invalid version negotiation response from receiving VASP.",
+            )
+        if not supported_major_versions:
             abort_with_error(
                 ErrorCode.NO_COMPATIBLE_UMA_VERSION,
                 "No major versions supported by receiving VASP.",
@@ -221,7 +234,9 @@ class SendingVasp:
             is_subject_to_travel_rule=True,
             uma_version_override=new_version,
         )
-        return requests.get(retry_url, timeout=20)
+        return send(
+            "GET", with_counterparty_scheme(retry_url), ErrorCode.LNURLP_REQUEST_FAILED
+        )
 
     def handle_uma_payreq_request(self, callback_uuid: str) -> Dict[str, Any]:
         receiving_currency_code = flask_request.args.get("receivingCurrencyCode", "SAT")
@@ -254,9 +269,8 @@ class SendingVasp:
         flask_request_data = flask_request.json
         receiver_uma = invoice.receiver_uma
         receiving_domain = get_domain_from_uma_address(receiver_uma)
-        receiver_vasp_pubkey = fetch_public_key_for_vasp(
-            vasp_domain=receiving_domain,
-            cache=self.vasp_pubkey_cache,
+        receiver_vasp_pubkey = fetch_public_key(
+            receiving_domain, self.vasp_pubkey_cache
         )
         verify_uma_invoice_signature(invoice, receiver_vasp_pubkey)
         receiving_currency = CURRENCIES[invoice.receving_currency.code]
@@ -304,9 +318,8 @@ class SendingVasp:
 
         receiver_uma = invoice.receiver_uma
         receiving_domain = get_domain_from_uma_address(receiver_uma)
-        receiver_vasp_pubkey = fetch_public_key_for_vasp(
-            vasp_domain=receiving_domain,
-            cache=self.vasp_pubkey_cache,
+        receiver_vasp_pubkey = fetch_public_key(
+            receiving_domain, self.vasp_pubkey_cache
         )
         verify_uma_invoice_signature(invoice, receiver_vasp_pubkey)
 
@@ -417,9 +430,8 @@ class SendingVasp:
         )
 
         receiving_domain = get_domain_from_uma_address(receiver_uma)
-        receiver_vasp_pubkey = fetch_public_key_for_vasp(
-            vasp_domain=receiving_domain,
-            cache=self.vasp_pubkey_cache,
+        receiver_vasp_pubkey = fetch_public_key(
+            receiving_domain, self.vasp_pubkey_cache
         )
 
         node = get_node(self.lightspark_client, self.config.node_id)
@@ -468,25 +480,23 @@ class SendingVasp:
         )
         print(f"Payreq: {payreq.to_dict()}")
 
-        res = requests.post(
-            callback,
-            json=payreq.to_dict(),
-            timeout=20,
+        res = send(
+            "POST", callback, ErrorCode.PAYREQ_REQUEST_FAILED, json=payreq.to_dict()
         )
 
         if not res.ok:
             abort_with_error(
                 ErrorCode.PAYREQ_REQUEST_FAILED,
-                f"Error sending pay request: {res.status_code} {res.text}",
+                f"Error sending pay request: status {res.status_code}",
             )
 
         payreq_response: PayReqResponse
         try:
             payreq_response = parse_pay_req_response(res.text)
-        except Exception as e:
+        except Exception:
             abort_with_error(
                 ErrorCode.PARSE_PAYREQ_RESPONSE_ERROR,
-                f"Error parsing pay request response: {e}",
+                "Error parsing pay request response.",
             )
 
         if not payreq_response.is_uma_response():
@@ -601,25 +611,26 @@ class SendingVasp:
             uma_major_version=1,  # Use the new LUD-21 fields.
         )
 
-        res = requests.get(
+        res = send(
+            "GET",
             initial_request_data.lnurlp_response.callback,
+            ErrorCode.PAYREQ_REQUEST_FAILED,
             params=payreq.to_dict(),
-            timeout=20,
         )
 
         if not res.ok:
             abort_with_error(
                 ErrorCode.PAYREQ_REQUEST_FAILED,
-                f"Error sending pay request: {res.status_code} {res.text}",
+                f"Error sending pay request: status {res.status_code}",
             )
 
         payreq_response: PayReqResponse
         try:
             payreq_response = parse_pay_req_response(res.text)
-        except Exception as e:
+        except Exception:
             abort_with_error(
                 ErrorCode.PARSE_PAYREQ_RESPONSE_ERROR,
-                f"Error parsing pay request response: {e}",
+                "Error parsing pay request response.",
             )
 
         invoice_data = self.lightspark_client.get_decoded_payment_request(
@@ -829,17 +840,20 @@ class SendingVasp:
             utxos, get_vasp_domain(), self.config.get_signing_privkey()
         )
 
-        res = requests.post(
-            utxo_callback,
-            json=post_tx_callback.to_dict(),
-            timeout=10,
-        )
-        if not res.ok:
-            # Allowing this to fail silently for now since it doesn't block the user flow.
-            print(
-                f"Error sending UTXO callback: {res.status_code} {res.text}",
-                flush=True,
+        # Allowing this to fail silently for now since it doesn't block the user flow.
+        try:
+            res = send(
+                "POST",
+                utxo_callback,
+                ErrorCode.INTERNAL_ERROR,
+                timeout=10,
+                json=post_tx_callback.to_dict(),
             )
+        except UmaException as e:
+            print(f"Error sending UTXO callback: {e.reason}", flush=True)
+            return
+        if not res.ok:
+            print(f"Error sending UTXO callback: status {res.status_code}", flush=True)
 
     def _load_signing_key(self) -> None:
         node = get_node(self.lightspark_client, self.config.node_id)
