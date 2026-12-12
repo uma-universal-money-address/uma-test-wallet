@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from typing import List, Optional
 from sqlalchemy import LargeBinary
-from uma import ErrorCode, KycStatus
+from uma import ErrorCode, KycStatus, UmaException
 from datetime import date
 from sqlalchemy.orm import Session
 import logging
@@ -18,7 +18,7 @@ from vasp.models.Wallet import Wallet
 from vasp.models.WebAuthnCredential import WebAuthnCredential
 from vasp.uma_vasp.uma_exception import abort_with_error
 from vasp.uma_vasp.config import Config
-
+from vasp.uma_vasp.outbound import PushSession
 
 log: logging.Logger = logging.getLogger(__name__)
 
@@ -139,7 +139,12 @@ class User(UserMixin):
                         vapid_claims={
                             "sub": "mailto:{}".format(config.vapid_claim_email)
                         },
+                        timeout=10,
+                        # pywebpush only calls .post() on the session.
+                        requests_session=PushSession(),  # pyre-ignore[6]
                     )
+                except UmaException as error:
+                    logging.error(f"Push notification refused: {error.reason}")
                 except WebPushException as error:
                     if error.response:
                         logging.error(f"WebPushException response: {error.response}")

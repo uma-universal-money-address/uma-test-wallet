@@ -1,3 +1,4 @@
+import base64
 import datetime
 import ipaddress
 import json
@@ -125,7 +126,7 @@ def internet(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Intern
                 method=self.command,
                 host=(self.headers.get("Host") or "").split(":")[0],
                 path=self.path,
-                body=self.rfile.read(length).decode() if length else "",
+                body=self.rfile.read(length).decode(errors="replace") if length else "",
             )
             status, headers, body = net.reply(seen)
             data = body.encode()
@@ -251,6 +252,11 @@ class FakeLightsparkClient:
         )
 
 
+def _vapid_private_key() -> str:
+    value = ec.generate_private_key(ec.SECP256R1()).private_numbers().private_value
+    return base64.urlsafe_b64encode(value.to_bytes(32, "big")).decode().rstrip("=")
+
+
 @pytest.fixture
 def app(tmp_path: Path, keys: Keys, monkeypatch: pytest.MonkeyPatch) -> Flask:
     config_path = tmp_path / "flask_config.py"
@@ -278,7 +284,7 @@ def app(tmp_path: Path, keys: Keys, monkeypatch: pytest.MonkeyPatch) -> Flask:
         "LIGHTSPARK_UMA_ENCRYPTION_CERT_CHAIN": keys.cert_chain,
         "LIGHTSPARK_UMA_SIGNING_CERT_CHAIN": keys.cert_chain,
         "VAPID_PUBLIC_KEY": "test",
-        "VAPID_PRIVATE_KEY": "test",
+        "VAPID_PRIVATE_KEY": _vapid_private_key(),
         "VAPID_CLAIM_EMAIL": "test@wallet.test",
     }
     for k, v in env.items():
