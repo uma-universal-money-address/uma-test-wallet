@@ -53,12 +53,6 @@ def vasp_url(domain: str, path: str, error_code: ErrorCode) -> str:
     return f"{_scheme(domain)}://{domain}{path}"
 
 
-def with_counterparty_scheme(url: str) -> str:
-    """Replaces the scheme the UMA SDK picked, which uses http for any .local or .internal host."""
-    parts = urlsplit(url)
-    return parts._replace(scheme=_scheme(parts.netloc)).geturl()
-
-
 def _is_allowed_url(url: str) -> bool:
     if not url.isprintable() or any(c.isspace() or c in "\\#" for c in url):
         return False

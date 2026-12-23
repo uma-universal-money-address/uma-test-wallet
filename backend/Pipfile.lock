@@ -2171,10 +2171,11 @@
         },
         "uma-sdk": {
             "hashes": [
-                "sha256:cc679c4cfabf9e2e6ca30cec7157743a5aa40fbfddd29269836f7077202d7492"
+                "sha256:8c0e45ebf1e26a647b4023f85d76a688d5164ee9a78a06fcdd7994e27e0bf3dd"
             ],
             "index": "pypi",
-            "version": "==1.5.9"
+            "markers": "python_version >= '3.11'",
+            "version": "==1.8.0"
         },
         "urllib3": {
             "hashes": [
