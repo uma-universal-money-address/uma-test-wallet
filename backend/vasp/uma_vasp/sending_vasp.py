@@ -26,10 +26,10 @@ from vasp.uma_vasp.currencies import CURRENCIES
 from vasp.uma_vasp.interfaces.user_service import IUserService
 from vasp.uma_vasp.lightspark_helpers import get_node
 from vasp.uma_vasp.outbound import (
+    allows_local_counterparties,
     checked_vasp_domain,
     fetch_public_key,
     send,
-    with_counterparty_scheme,
 )
 from vasp.uma_vasp.sending_vasp_payreq_response import SendingVaspPayReqResponse
 from vasp.uma_vasp.uma_exception import abort_with_error
@@ -112,11 +112,10 @@ class SendingVasp:
             receiver_address=receiver_uma,
             sender_vasp_domain=get_vasp_domain(),
             is_subject_to_travel_rule=True,
+            allow_local_development=allows_local_counterparties(),
         )
 
-        response = send(
-            "GET", with_counterparty_scheme(url), ErrorCode.LNURLP_REQUEST_FAILED
-        )
+        response = send("GET", url, ErrorCode.LNURLP_REQUEST_FAILED)
 
         if response.status_code == 412:
             response = self._retry_lnurlp_with_version_negotiation(
@@ -233,10 +232,9 @@ class SendingVasp:
             sender_vasp_domain=get_vasp_domain(),
             is_subject_to_travel_rule=True,
             uma_version_override=new_version,
+            allow_local_development=allows_local_counterparties(),
         )
-        return send(
-            "GET", with_counterparty_scheme(retry_url), ErrorCode.LNURLP_REQUEST_FAILED
-        )
+        return send("GET", retry_url, ErrorCode.LNURLP_REQUEST_FAILED)
 
     def handle_uma_payreq_request(self, callback_uuid: str) -> Dict[str, Any]:
         receiving_currency_code = flask_request.args.get("receivingCurrencyCode", "SAT")

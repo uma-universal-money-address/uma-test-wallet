@@ -200,6 +200,24 @@ def test_lookup_uses_https_for_local_looking_domains(
     assert internet.hosts_seen() == ["vasp.local", "vasp.local"]
 
 
+def test_lookup_with_local_opt_in_reaches_local_domain_with_port(
+    app: Flask, keys: Keys, internet: Internet, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ALLOW_LOCAL_COUNTERPARTIES", "true")
+    internet.route("GET", "vasp.local", PUBKEY_PATH, pubkey_reply(keys))
+    internet.route(
+        "GET",
+        "vasp.local",
+        LNURLP_PATH,
+        lnurlp_reply(keys, "http://vasp.local:80/payreq/carol"),
+    )
+
+    response = call_uma_lookup(app, keys, "vasp.local:80")
+
+    assert response.status_code == 200, response.get_data(as_text=True)
+    assert internet.hosts_seen() == ["vasp.local", "vasp.local"]
+
+
 def test_malformed_version_negotiation_is_refused(
     app: Flask, keys: Keys, internet: Internet
 ) -> None:
